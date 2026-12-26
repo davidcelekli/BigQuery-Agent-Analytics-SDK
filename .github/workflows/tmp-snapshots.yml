@@ -1,0 +1,67 @@
+name: tmp snapshots check
+on:
+  push:
+    branches: ["tmp/**"]
+permissions:
+  contents: read
+jobs:
+  format:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: "3.12"}
+      - run: pip install "pyink>=24.3.0,<26" "isort>=5.0"
+      - name: Changed files
+        shell: bash {0}
+        run: |
+          D=deploy/skill_evolution_job/skill_evolution_job
+          F="$D/main.py $D/tools.py $D/coevolve.py tests/test_skill_evo_job_handoff.py"
+          isort --settings-path pyproject.toml --diff --check-only $F; a=$?
+          pyink --config pyproject.toml --diff --check $F; b=$?
+          exit $((a+b))
+      - name: Project autoformat check
+        if: always()
+        run: |
+          bash autoformat.sh
+          git diff --exit-code src/ tests/ examples/ scripts/ dashboards/
+      - run: python scripts/generate_colab_from_codelab.py --check docs/codelabs/periodic_materialization.md examples/context_graph/codelab/colab_notebook.ipynb
+  test:
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: "${{ matrix.python-version }}"}
+      - run: pip install -e ".[dev,streamlit]"
+      - name: Handoff tests by name
+        run: pytest -v --tb=short tests/test_skill_evo_job_handoff.py
+      - name: Skill evolution tests
+        if: always()
+        run: pytest -q --tb=short tests/test_skill_evo*.py
+      - name: Whole suite
+        if: always()
+        run: pytest --tb=short -q
+  main-and-faults:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false, fetch-depth: 3}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: "3.12"}
+      - run: pip install -e ".[dev,streamlit]"
+      - name: Deliberate faults
+        run: python .github/tmp_faults.py
+      - name: New tests on the job code of unchanged main
+        if: always()
+        shell: bash {0}
+        run: |
+          git log --oneline -3
+          git checkout -q HEAD~2 -- deploy/skill_evolution_job
+          pytest -v --tb=short -p no:cacheprovider tests/test_skill_evo_job_handoff.py | tee /tmp/old
+          grep -q "7 failed, 64 passed" /tmp/old
