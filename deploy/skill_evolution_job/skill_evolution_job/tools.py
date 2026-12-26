@@ -375,8 +375,9 @@ def detect_bottleneck_tool(
     data = f.read()
   cache_key = _report_cache_key(quality_report_path, data)
   cached = _bottleneck_cache.get(cache_key)
-  if cached is not None:
-    handoff.write(run_dir, _handoff_cache[cache_key])
+  handoff_content = _handoff_cache.get(cache_key)
+  if cached is not None and handoff_content is not None:
+    handoff.write(run_dir, handoff_content)
     return {**cached, "note": "cached (already classified this report)"}
 
   report = json.loads(data)

@@ -167,6 +167,7 @@ def coevolve(
   logger.info("Step 1: Detecting bottleneck...")
   _bound_targets = os.getenv("EVOLUTION_TARGET_AGENTS", "").strip()
   _precomputed = None
+  handoff_content = None
   cache_key = None
   try:
     from . import tools
@@ -174,6 +175,7 @@ def coevolve(
     # Use the same snapshot for lookup and storage even if the file changes.
     cache_key = tools._report_cache_key(report_path, data)
     _precomputed = tools._bottleneck_cache.get(cache_key)
+    handoff_content = tools._handoff_cache.get(cache_key)
   except Exception:  # noqa: BLE001
     tools = None
   if _bound_targets:
@@ -194,13 +196,13 @@ def coevolve(
         tool_failures=0,
         architecture_failures=0,
     )
-  elif _precomputed:
+  elif _precomputed and handoff_content:
     logger.info(
         "Reusing bottleneck classification from the orchestrator's "
         "earlier detect_bottleneck call: %s",
         _precomputed.get("recommendation"),
     )
-    handoff.write(output_dir, tools._handoff_cache[cache_key])
+    handoff.write(output_dir, handoff_content)
     bottleneck = SimpleNamespace(
         recommendation=_precomputed.get("recommendation", "both"),
         summary=_precomputed.get("summary", "precomputed"),

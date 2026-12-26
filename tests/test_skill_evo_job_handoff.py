@@ -103,6 +103,8 @@ def job(tmp_path, monkeypatch):
   engine.reset_cache()
   monkeypatch.setattr(tools, "_rounds_run", {})
   monkeypatch.setattr(tools, "_bottleneck_cache", {})
+  monkeypatch.setattr(tools, "_handoff_cache", {})
+  monkeypatch.setattr(tools, "_uploaded_handoffs", {})
   monkeypatch.setattr(job_main.tempfile, "tempdir", str(tmp_path / "tmp"))
   monkeypatch.setattr(hooks, "get_hook", lambda name: (None, "test"))
   agents = {}
@@ -323,6 +325,19 @@ def test_new_cached_and_coevolved_files_are_identical(job, tmp_path, first):
       "elapsed_seconds",
       "summary",
   }
+
+
+@pytest.mark.parametrize("tool", ["detect", "coevolve"])
+def test_counts_without_their_file_are_classified_again(job, tmp_path, tool):
+  report = _ten_failures(job, tmp_path)
+  _classify("detect", report, tmp_path / "first")
+  tools._handoff_cache.clear()
+
+  answer = _classify(tool, report, tmp_path / "second")
+
+  assert "error" not in answer
+  assert _read(tmp_path / "second") == _read(tmp_path / "first")
+  assert job.calls == 20
 
 
 def test_coevolve_without_the_shared_cache_still_writes_it(
@@ -748,6 +763,7 @@ def test_issue_run_that_stops_on_none_uploads_the_file(
   assert _run_issue(tmp_path / "run") == "done"
 
   assert bucket.names == [_BLOB]
+  assert tools._uploaded_handoffs == {}  # Nothing is kept after the run.
   uploaded = json.loads(bucket.contents[_BLOB])
   assert uploaded["status"] == "found"
   assert uploaded["failures"][0]["session_id"] == "s0"
@@ -962,6 +978,34 @@ def test_a_downloaded_report_shares_the_run_folder(
   assert (folder / "quality_report.json").read_bytes() == report
   assert _read(folder)["report"] == "quality_report.json"
   assert str(folder) in prompts[0]
+  # Only the report was downloaded, so the agent has to take the snapshots.
+  assert "already in the run directory" not in prompts[0]
+  assert (
+      "There are no initial snapshots in the run directory yet. Before"
+      " evolving, call snapshot_skills('initial', run_dir).\n"
+  ) in prompts[0]
+
+
+@pytest.mark.parametrize("saved", ["initial", "v1", None])
+def test_the_prompt_says_whether_the_run_folder_has_initial_snapshots(
+    job, tmp_path, monkeypatch, saved
+):
+  report = _ten_failures(job, tmp_path)
+  run_dir = tmp_path / "run[1]"  # Not a pattern.
+  if saved:
+    assert tools.snapshot_skills(saved, str(run_dir))["status"] == "success"
+  prompts = _fake_agent(monkeypatch)
+  asyncio.run(
+      job_main.run_evolution_agent(report_path=report, run_dir=str(run_dir))
+  )
+  has_snapshots = saved == "initial"
+  assert (
+      "Initial skills and snapshots are already in the run directory.\n"
+      in prompts[0]
+  ) == has_snapshots
+  assert (
+      "call snapshot_skills('initial', run_dir)" in prompts[0]
+  ) != has_snapshots
 
 
 def test_coevolve_with_a_score_hook_saves_the_file_with_its_artifacts(
@@ -987,6 +1031,10 @@ def test_unreadable_report_with_a_64_character_path():
     content = handoff.skipped(handoff.NOT_RUN, key)
     assert content["report_sha256"] is None
     assert content["report"].startswith("report.json")
+  # A bare digest has no "#", so it is a path too.
+  content = handoff.skipped(handoff.NOT_RUN, "a" * 64)
+  assert content["report_sha256"] is None
+  assert content["report"] == "a" * 64
 
 
 @pytest.mark.parametrize("digest", ["a/b" + "c" * 61, "../../x", None, 5])

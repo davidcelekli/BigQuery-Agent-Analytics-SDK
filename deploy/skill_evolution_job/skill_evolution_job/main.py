@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import glob
 import json
 import logging
 import os
@@ -400,12 +401,21 @@ async def run_evolution_agent(
     )
   elif mode == "auto":
     if run_dir_given:
+      # The folder may hold nothing but a report that was just downloaded.
+      if glob.glob(os.path.join(glob.escape(run_dir), "initial_*_skill.md")):
+        snapshots_note = (
+            "Initial skills and snapshots are already in the run directory.\n"
+        )
+      else:
+        snapshots_note = (
+            "There are no initial snapshots in the run directory yet. Before"
+            " evolving, call snapshot_skills('initial', run_dir).\n"
+        )
       prompt = (
           f"Quality report is ready at {report_path}.\n"
           f"Run directory: {run_dir}\n"
           f"{overrides_note}\n"
-          "Initial skills and snapshots are already in the run"
-          " directory.\n"
+          f"{snapshots_note}"
           "Follow the evolution algorithm from your skill. Decide"
           " rounds,\n"
           "candidates, and failure thresholds based on the quality data"
@@ -501,6 +511,7 @@ async def run_evolution_agent(
               response_parts.append(part.text)
     finally:
       tools.upload_run_at_exit(run_dir)
+      tools._uploaded_handoffs.pop(os.path.realpath(run_dir), None)
 
   return "\n".join(response_parts)
 
